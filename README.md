@@ -33,7 +33,7 @@ O simulador injeta pacotes diretamente no motor de detecção, sem gerar tráfeg
 ## Instalação
 
 ```bash
-git clone https://github.com/seu-usuario/ddos-detector.git
+git clone https://github.com/d34uthy/ddos-detector.git
 cd ddos-detector
 
 python -m venv venv
@@ -62,7 +62,7 @@ Tailscale  | Tailscale Tunnel
 Edite `config.py` e defina a interface correta:
 
 ```python
-INTERFACE = 'Wi-Fi'      # ou 'Ethernet', dependendo da sua máquina
+INTERFACE = 'Ethernet'      # ou 'Wi-Fi', dependendo da sua máquina
 ```
 
 > Deixar `INTERFACE = None` faz o Scapy escolher automaticamente — no Windows isso frequentemente resulta na interface errada.
