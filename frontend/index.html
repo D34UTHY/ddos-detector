@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DDoS Detector — Monitor de Rede</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+/* ── tokens ─────────────────────────────────────────────────────────── */
+:root {
+  --bg:          #07101f;
+  --surface:     #0d1a2e;
+  --surface2:    #122138;
+  --border:      #1a2f4a;
+  --border2:     #223a5c;
+  --amber:       #f5a623;
+  --amber-d:     rgba(245,166,35,.12);
+  --red:         #e53e3e;
+  --red-d:       rgba(229,62,62,.12);
+  --cyan:        #38bdf8;
+  --cyan-d:      rgba(56,189,248,.08);
+  --green:       #22c55e;
+  --green-d:     rgba(34,197,94,.1);
+  --orange:      #f97316;
+  --violet:      #818cf8;
+  --pink:        #f472b6;
+  --muted:       #4e6480;
+  --text:        #94aac4;
+  --bright:      #dce8f5;
+  --mono:        'JetBrains Mono', monospace;
+  --sans:        'Space Grotesk', sans-serif;
+  --r:           8px;
+  --r2:          12px;
+}
+
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+
+body{
+  background:var(--bg);
+  color:var(--text);
+  font-family:var(--sans);
+  min-height:100vh;
+  overflow-x:hidden;
+}
+
+/* subtle scanline */
+body::after{
+  content:'';
+  position:fixed;inset:0;
+  background:repeating-linear-gradient(0deg,transparent,transparent 3px,rgba(0,0,0,.04) 3px,rgba(0,0,0,.04) 4px);
+  pointer-events:none;
+  z-index:9000;
+}
+
+/* ── header ─────────────────────────────────────────────────────────── */
+.hdr{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:14px 24px;
+  background:var(--surface);
+  border-bottom:1px solid var(--border);
+  position:sticky;top:0;z-index:500;
+  gap:16px;
+}
+
+.hdr-logo{display:flex;align-items:center;gap:12px}
+.logo-txt{font-family:var(--mono);font-size:15px;font-weight:700;color:var(--bright);letter-spacing:-.3px}
+.logo-sub{font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:1px}
+
+.hdr-right{display:flex;align-items:center;gap:16px}
+
+.badge{
+  display:flex;align-items:center;gap:7px;
+  padding:5px 12px;border-radius:20px;
+  border:1px solid;
+  font-family:var(--mono);font-size:11px;font-weight:600;
+  letter-spacing:.5px;
+}
+.badge.online{color:var(--green);border-color:var(--green);background:var(--green-d)}
+.badge.offline{color:var(--muted);border-color:var(--border);background:transparent}
+
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.dot.pulse{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+.hdr-time{font-family:var(--mono);font-size:12px;color:var(--muted)}
+
+/* ── layout ─────────────────────────────────────────────────────────── */
+.main{padding:18px 24px;display:flex;flex-direction:column;gap:18px;max-width:1640px;margin:0 auto}
+
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r2);padding:20px}
+.card-title{
+  font-size:10px;font-weight:700;text-transform:uppercase;
+  letter-spacing:1.8px;color:var(--muted);margin-bottom:16px;
+}
+
+/* ── top row ─────────────────────────────────────────────────────────  */
+.row-top{display:grid;grid-template-columns:260px 1fr;gap:18px}
+
+/* Gauge card */
+.gauge-card{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+
+.gauge-wrap{position:relative;width:152px;height:152px;flex-shrink:0}
+#gaugeCanvas{position:absolute;inset:0}
+.gauge-inner{
+  position:absolute;inset:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+}
+.gauge-num{font-family:var(--mono);font-size:34px;font-weight:700;line-height:1;color:var(--green)}
+.gauge-unit{font-family:var(--mono);font-size:10px;color:var(--muted);margin-top:3px}
+
+.level-badge{
+  font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:2.5px;
+  padding:4px 14px;border-radius:4px;border:1px solid;
+  color:var(--green);border-color:var(--green);
+}
+.gauge-sub{font-family:var(--mono);font-size:11px;color:var(--muted)}
+
+/* Stat cards */
+.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat{
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r);padding:16px;
+  display:flex;flex-direction:column;gap:8px;
+}
+.stat-lbl{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--muted)}
+.stat-val{font-family:var(--mono);font-size:26px;font-weight:700;color:var(--bright);line-height:1}
+.stat-sub{font-family:var(--mono);font-size:10px;color:var(--muted)}
+
+/* ── mid row ─────────────────────────────────────────────────────────  */
+.row-mid{display:grid;grid-template-columns:1fr 360px;gap:18px}
+
+.chart-wrap{height:190px;position:relative}
+
+/* Attacks list */
+.attacks-list{display:flex;flex-direction:column;gap:8px;max-height:250px;overflow-y:auto}
+
+.atk-item{
+  background:var(--surface2);border-radius:var(--r);
+  padding:12px;border-left:3px solid var(--red);
+  animation:slideIn .25s ease;
+}
+@keyframes slideIn{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:none}}
+
+.atk-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.atk-type{font-family:var(--mono);font-size:10px;font-weight:700;color:var(--red);letter-spacing:1.5px}
+.atk-time{font-family:var(--mono);font-size:10px;color:var(--muted)}
+.atk-ip{font-family:var(--mono);font-size:13px;color:var(--cyan)}
+.atk-rate{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:2px}
+
+.block-cmd{
+  margin-top:8px;background:rgba(0,0,0,.35);border-radius:5px;
+  padding:6px 8px;font-family:var(--mono);font-size:10px;color:var(--amber);
+  word-break:break-all;cursor:pointer;border:1px solid var(--border);
+  transition:background .15s;
+}
+.block-cmd:hover{background:var(--amber-d)}
+
+.no-atk{
+  text-align:center;padding:36px 16px;
+  color:var(--muted);font-family:var(--mono);font-size:12px;
+}
+.no-atk-icon{font-size:28px;margin-bottom:8px}
+
+/* ── tables ──────────────────────────────────────────────────────────  */
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+th{
+  text-align:left;padding:8px 12px;
+  font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;
+  color:var(--muted);border-bottom:1px solid var(--border);
+  font-family:var(--sans);
+}
+td{padding:9px 12px;border-bottom:1px solid rgba(26,47,74,.5);color:var(--text)}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:var(--surface2)}
+
+.td-ip{color:var(--cyan);font-weight:500}
+.td-num{color:var(--bright);font-weight:700}
+.td-num.warn{color:var(--amber)}
+.td-num.crit{color:var(--red)}
+.td-type{color:var(--amber);font-size:10px;letter-spacing:1px}
+.td-muted{color:var(--muted)}
+
+/* ── bottom row ──────────────────────────────────────────────────────  */
+.row-bot{display:grid;grid-template-columns:1fr 320px;gap:18px}
+
+.hist-scroll{max-height:230px;overflow-y:auto}
+
+/* filter pills */
+.pills{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.pill{
+  padding:3px 10px;border-radius:4px;border:1px solid var(--border);
+  background:transparent;color:var(--muted);
+  font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.5px;
+  cursor:pointer;transition:all .15s;
+}
+.pill.active,.pill:hover{border-color:var(--cyan);color:var(--cyan);background:var(--cyan-d)}
+
+/* status badges */
+.s-badge{display:inline-block;padding:2px 7px;border-radius:3px;font-size:9px;font-weight:700;letter-spacing:1px}
+.s-detected{background:var(--red-d);color:var(--red)}
+.s-ended{background:var(--green-d);color:var(--green)}
+
+/* ── simulator ───────────────────────────────────────────────────────  */
+.sim-card{display:flex;flex-direction:column;gap:12px}
+.sim-warn{
+  background:var(--amber-d);border:1px solid rgba(245,166,35,.3);
+  border-radius:var(--r);padding:9px 12px;font-size:11px;color:var(--amber);
+  line-height:1.5;
+}
+.fg{display:flex;flex-direction:column;gap:5px}
+.fl{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:var(--muted)}
+select,input[type=number],input[type=text]{
+  background:var(--surface2);border:1px solid var(--border);
+  border-radius:var(--r);padding:7px 10px;
+  color:var(--bright);font-family:var(--mono);font-size:12px;
+  width:100%;outline:none;transition:border-color .15s;
+}
+select:focus,input:focus{border-color:var(--cyan)}
+select option{background:var(--surface)}
+.btn{
+  padding:9px 14px;border-radius:var(--r);border:none;
+  font-family:var(--sans);font-size:12px;font-weight:700;
+  cursor:pointer;transition:all .15s;letter-spacing:.3px;
+}
+.btn-red{background:var(--red);color:#fff}
+.btn-red:hover{background:#c53030;transform:translateY(-1px)}
+.btn-ghost{background:var(--surface2);color:var(--text);border:1px solid var(--border)}
+.btn-ghost:hover{border-color:var(--cyan);color:var(--cyan)}
+.sim-ok{
+  display:none;background:var(--green-d);border:1px solid var(--green);
+  border-radius:var(--r);padding:7px 10px;
+  font-family:var(--mono);font-size:11px;color:var(--green);
+}
+.sim-ok.show{display:block}
+
+/* ── toasts ─────────────────────────────────────────────────────────  */
+.toasts{position:fixed;top:76px;right:22px;display:flex;flex-direction:column;gap:7px;z-index:800}
+.toast{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r);
+  padding:11px 15px;min-width:280px;max-width:380px;
+  border-left:3px solid;
+  animation:tIn .25s ease;
+  box-shadow:0 6px 24px rgba(0,0,0,.5);
+}
+@keyframes tIn{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+.toast.crit{border-left-color:var(--red)}
+.toast.warn{border-left-color:var(--amber)}
+.toast.info{border-left-color:var(--cyan)}
+.toast.ok{border-left-color:var(--green)}
+.t-title{font-family:var(--mono);font-size:11px;font-weight:700;margin-bottom:3px}
+.toast.crit .t-title{color:var(--red)}
+.toast.warn .t-title{color:var(--amber)}
+.toast.info .t-title{color:var(--cyan)}
+.toast.ok   .t-title{color:var(--green)}
+.t-body{font-family:var(--mono);font-size:11px;color:var(--text)}
+
+/* critical overlay */
+.crit-overlay{
+  position:fixed;inset:0;pointer-events:none;
+  border:2px solid var(--red);z-index:700;opacity:0;
+}
+.crit-overlay.active{animation:critP 1s ease-in-out 3}
+@keyframes critP{0%,100%{opacity:0}50%{opacity:.7}}
+
+/* scrollbar */
+::-webkit-scrollbar{width:4px;height:4px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
+
+/* responsive */
+@media(max-width:1100px){
+  .row-top,.row-mid,.row-bot{grid-template-columns:1fr}
+  .stats-grid{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+
+<div class="crit-overlay" id="critOverlay"></div>
+<div class="toasts" id="toasts"></div>
+
+<!-- ── header ──────────────────────────────────────────────────────── -->
+<header class="hdr">
+  <div class="hdr-logo">
+    <!-- radar SVG icon -->
+    <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+      <circle cx="17" cy="17" r="15" stroke="#38bdf8" stroke-width="1" stroke-opacity=".25"/>
+      <circle cx="17" cy="17" r="10" stroke="#38bdf8" stroke-width="1" stroke-opacity=".4"/>
+      <circle cx="17" cy="17" r="5"  stroke="#38bdf8" stroke-width="1.5" stroke-opacity=".7"/>
+      <line x1="17" y1="2"  x2="17" y2="32" stroke="#38bdf8" stroke-width=".6" stroke-opacity=".2"/>
+      <line x1="2"  y1="17" x2="32" y2="17" stroke="#38bdf8" stroke-width=".6" stroke-opacity=".2"/>
+      <circle cx="17" cy="17" r="2.5" fill="#e53e3e"/>
+      <circle cx="17" cy="17" r="2.5" fill="#e53e3e" opacity=".4">
+        <animate attributeName="r" values="2.5;6;2.5" dur="2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values=".4;0;.4" dur="2s" repeatCount="indefinite"/>
+      </circle>
+    </svg>
+    <div>
+      <div class="logo-txt">DDOS.DETECTOR</div>
+      <div class="logo-sub">Monitor de Segurança de Rede</div>
+    </div>
+  </div>
+  <div class="hdr-right">
+    <div class="badge offline" id="connBadge">
+      <div class="dot" id="connDot"></div>
+      <span id="connTxt">CONECTANDO</span>
+    </div>
+    <div class="hdr-time" id="clock">--:--:--</div>
+  </div>
+</header>
+
+<!-- ── main ────────────────────────────────────────────────────────── -->
+<main class="main">
+
+  <!-- row 1: gauge + stats -->
+  <div class="row-top">
+    <div class="card gauge-card">
+      <div class="card-title">Nível de Ameaça</div>
+      <div class="gauge-wrap">
+        <canvas id="gaugeCanvas" width="152" height="152"></canvas>
+        <div class="gauge-inner">
+          <div class="gauge-num" id="gaugeNum">0</div>
+          <div class="gauge-unit">/100</div>
+        </div>
+      </div>
+      <div class="level-badge" id="levelBadge">LOW</div>
+      <div class="gauge-sub" id="atkCount">0 ataques ativos</div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat">
+        <div class="stat-lbl">Total de Pacotes</div>
+        <div class="stat-val" id="sTotalPkts">0</div>
+        <div class="stat-sub">desde o início</div>
+      </div>
+      <div class="stat">
+        <div class="stat-lbl">Ataques Detectados</div>
+        <div class="stat-val" id="sTotalAtks" style="color:var(--red)">0</div>
+        <div class="stat-sub">no histórico</div>
+      </div>
+      <div class="stat">
+        <div class="stat-lbl">IPs Monitorados</div>
+        <div class="stat-val" id="sActiveIPs" style="color:var(--cyan)">0</div>
+        <div class="stat-sub">com tráfego ativo</div>
+      </div>
+      <div class="stat">
+        <div class="stat-lbl">Pacotes / seg</div>
+        <div class="stat-val" id="sPPS" style="color:var(--amber)">0</div>
+        <div class="stat-sub">média (10s)</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- row 2: chart + active attacks -->
+  <div class="row-mid">
+    <div class="card">
+      <div class="card-title">Tráfego em Tempo Real — pacotes/seg</div>
+      <div class="chart-wrap">
+        <canvas id="trafficChart"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Ataques Ativos</div>
+      <div class="attacks-list" id="atkList">
+        <div class="no-atk">
+          <div class="no-atk-icon">🛡️</div>
+          Nenhuma ameaça detectada
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IP table -->
+  <div class="card">
+    <div class="card-title">Top IPs por Volume de Pacotes</div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>IP de Origem</th>
+            <th>Total (pps)</th>
+            <th>SYN</th>
+            <th>UDP</th>
+            <th>ICMP</th>
+            <th>HTTP</th>
+            <th>Bloqueio Rápido</th>
+          </tr>
+        </thead>
+        <tbody id="ipBody">
+          <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:22px">Aguardando tráfego…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- row 3: history + simulator -->
+  <div class="row-bot">
+    <div class="card">
+      <div class="card-title">Histórico de Ataques</div>
+      <div class="pills" id="pills">
+        <button class="pill active" onclick="filterH(this,'')">Todos</button>
+        <button class="pill" onclick="filterH(this,'SYN_FLOOD')">SYN Flood</button>
+        <button class="pill" onclick="filterH(this,'UDP_FLOOD')">UDP Flood</button>
+        <button class="pill" onclick="filterH(this,'ICMP_FLOOD')">ICMP Flood</button>
+        <button class="pill" onclick="filterH(this,'HTTP_FLOOD')">HTTP Flood</button>
+      </div>
+      <div class="hist-scroll tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Data/Hora</th>
+              <th>IP</th>
+              <th>Tipo</th>
+              <th>pps</th>
+              <th>Pico</th>
+              <th>Status</th>
+              <th>Sim?</th>
+            </tr>
+          </thead>
+          <tbody id="histBody">
+            <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px">Sem histórico</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- simulator -->
+    <div class="card sim-card">
+      <div class="card-title">Simulador de Ataque</div>
+      <div class="sim-warn">
+        ⚠️ Tráfego sintético injetado localmente.<br>Use apenas em ambiente controlado.
+      </div>
+
+      <div class="fg">
+        <div class="fl">Tipo de Ataque</div>
+        <select id="simType">
+          <option value="SYN_FLOOD">SYN Flood</option>
+          <option value="UDP_FLOOD">UDP Flood</option>
+          <option value="ICMP_FLOOD">ICMP Flood</option>
+          <option value="HTTP_FLOOD">HTTP Flood</option>
+        </select>
+      </div>
+      <div class="fg">
+        <div class="fl">IP do Atacante (simulado)</div>
+        <input type="text" id="simIP" value="10.0.0.99" placeholder="10.0.0.99">
+      </div>
+      <div class="fg">
+        <div class="fl">Duração (segundos)</div>
+        <input type="number" id="simDur" value="15" min="5" max="60">
+      </div>
+      <div class="fg">
+        <div class="fl">Intensidade (×)</div>
+        <input type="number" id="simInt" value="2.0" min="1.1" max="5" step="0.1">
+      </div>
+
+      <button class="btn btn-red" onclick="doSim()">▶ Iniciar Simulação</button>
+      <button class="btn btn-ghost" onclick="doMixed()">⚡ Ataque Misto (3 tipos)</button>
+      <div class="sim-ok" id="simOk"></div>
+    </div>
+  </div>
+
+</main>
+
+<script>
+/* ── socket ──────────────────────────────────────────────────────────── */
+const socket = io();
+let histFilter = '';
+
+socket.on('connect', () => {
+  setConn(true);
+  loadHistory();
+  loadSummary();
+});
+socket.on('disconnect', () => setConn(false));
+
+socket.on('stats_update', d => {
+  updateGauge(d.risk_score, d.risk_level, d.risk_color);
+  updateStats(d);
+  updateIPs(d.top_ips || []);
+  updateChart(d);
+  updateAtkList(d.active_attacks || []);
+});
+
+socket.on('attack_alert', a => {
+  toast('ATAQUE DETECTADO', `${a.attack_type} — ${a.src_ip} — ${a.rate.toFixed(0)} pps`, 'crit');
+  document.getElementById('critOverlay').classList.add('active');
+  setTimeout(() => document.getElementById('critOverlay').classList.remove('active'), 3000);
+  loadHistory();
+  loadSummary();
+});
+
+socket.on('attack_ended', a => {
+  toast('Ataque Encerrado', `${a.attack_type} de ${a.src_ip}`, 'ok');
+  loadHistory();
+});
+
+/* ── clock ───────────────────────────────────────────────────────────── */
+setInterval(() => {
+  document.getElementById('clock').textContent = new Date().toLocaleTimeString('pt-BR');
+}, 1000);
+
+/* ── connection badge ────────────────────────────────────────────────── */
+function setConn(online) {
+  const b = document.getElementById('connBadge');
+  const d = document.getElementById('connDot');
+  const t = document.getElementById('connTxt');
+  b.className = 'badge ' + (online ? 'online' : 'offline');
+  d.className = 'dot'  + (online ? ' pulse' : '');
+  t.textContent = online ? 'ONLINE' : 'OFFLINE';
+}
+
+/* ── gauge (canvas arc) ──────────────────────────────────────────────── */
+let _gScore = 0, _gColor = '#22c55e';
+
+function drawGauge(score, color) {
+  const cv  = document.getElementById('gaugeCanvas');
+  const ctx = cv.getContext('2d');
+  const cx  = 76, cy = 76, r = 64;
+  ctx.clearRect(0, 0, 152, 152);
+
+  // grid rings
+  [r*.35, r*.6, r*.82, r].forEach(rr => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, rr, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(26,47,74,.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  });
+  // grid lines
+  ctx.strokeStyle = 'rgba(26,47,74,.5)';
+  ctx.lineWidth = 1;
+  [[cx-r,cy,cx+r,cy],[cx,cy-r,cx,cy+r]].forEach(([x1,y1,x2,y2])=>{
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+  });
+
+  const start = -Math.PI/2;
+  const end   = start + (2*Math.PI*score/100);
+
+  // track
+  ctx.beginPath();
+  ctx.arc(cx, cy, r-7, 0, Math.PI*2);
+  ctx.strokeStyle = 'rgba(26,47,74,.9)';
+  ctx.lineWidth = 10;
+  ctx.stroke();
+
+  // arc
+  if (score > 0) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur  = 14;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r-7, start, end);
+    ctx.strokeStyle = color;
+    ctx.lineWidth   = 10;
+    ctx.lineCap     = 'round';
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // center dot
+  ctx.shadowColor = color;
+  ctx.shadowBlur  = 10;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4, 0, Math.PI*2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function updateGauge(score, level, color) {
+  _gScore = score; _gColor = color;
+  drawGauge(score, color);
+  document.getElementById('gaugeNum').textContent   = Math.round(score);
+  document.getElementById('gaugeNum').style.color   = color;
+  const b = document.getElementById('levelBadge');
+  b.textContent       = level;
+  b.style.color       = color;
+  b.style.borderColor = color;
+}
+drawGauge(0, '#22c55e');
+
+/* ── stats cards ─────────────────────────────────────────────────────── */
+function updateStats(d) {
+  const ips = d.top_ips || [];
+  const pps = ips.reduce((s,i)=>s+i.total_rate,0);
+  document.getElementById('sTotalPkts').textContent = fmt(d.total_packets || 0);
+  document.getElementById('sActiveIPs').textContent = ips.length;
+  document.getElementById('sPPS').textContent       = pps.toFixed(0);
+  document.getElementById('atkCount').textContent   =
+    `${(d.active_attacks||[]).length} ataque(s) ativo(s)`;
+}
+
+/* ── chart ───────────────────────────────────────────────────────────── */
+const chartCtx = document.getElementById('trafficChart').getContext('2d');
+const chart = new Chart(chartCtx, {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [
+      { label:'Total', data:[], borderColor:'#38bdf8', backgroundColor:'rgba(56,189,248,.07)',
+        borderWidth:2, fill:true, tension:.4, pointRadius:0 },
+      { label:'SYN',   data:[], borderColor:'#f5a623', backgroundColor:'transparent',
+        borderWidth:1.5, fill:false, tension:.4, pointRadius:0 },
+      { label:'UDP',   data:[], borderColor:'#818cf8', backgroundColor:'transparent',
+        borderWidth:1.5, fill:false, tension:.4, pointRadius:0 },
+      { label:'ICMP',  data:[], borderColor:'#f472b6', backgroundColor:'transparent',
+        borderWidth:1.5, fill:false, tension:.4, pointRadius:0 },
+      { label:'HTTP',  data:[], borderColor:'#22c55e', backgroundColor:'transparent',
+        borderWidth:1.5, fill:false, tension:.4, pointRadius:0 },
+    ],
+  },
+  options: {
+    responsive:true, maintainAspectRatio:false, animation:false,
+    plugins: {
+      legend: { labels:{ color:'#4e6480', font:{family:'JetBrains Mono',size:10}, boxWidth:10 } }
+    },
+    scales: {
+      x: { grid:{color:'rgba(26,47,74,.8)'}, ticks:{color:'#4e6480',font:{family:'JetBrains Mono',size:9},maxTicksLimit:8} },
+      y: { beginAtZero:true, grid:{color:'rgba(26,47,74,.8)'}, ticks:{color:'#4e6480',font:{family:'JetBrains Mono',size:9}} },
+    },
+  },
+});
+
+function updateChart(d) {
+  const ips  = d.top_ips || [];
+  const now  = new Date().toLocaleTimeString('pt-BR');
+  const vals = [
+    ips.reduce((s,i)=>s+i.total_rate,0),
+    ips.reduce((s,i)=>s+i.syn_rate,0),
+    ips.reduce((s,i)=>s+i.udp_rate,0),
+    ips.reduce((s,i)=>s+i.icmp_rate,0),
+    ips.reduce((s,i)=>s+i.http_rate,0),
+  ];
+  if (chart.data.labels.length > 60) {
+    chart.data.labels.shift();
+    chart.data.datasets.forEach(ds=>ds.data.shift());
+  }
+  chart.data.labels.push(now);
+  chart.data.datasets.forEach((ds,i)=>ds.data.push(vals[i]));
+  chart.update();
+}
+
+/* ── IP table ────────────────────────────────────────────────────────── */
+function updateIPs(ips) {
+  const b = document.getElementById('ipBody');
+  if (!ips.length) {
+    b.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px">Aguardando tráfego…</td></tr>`;
+    return;
+  }
+  b.innerHTML = ips.map((ip,i) => {
+    const r   = ip.total_rate;
+    const cls = r>100?'crit':r>30?'warn':'';
+    const cmd = `netsh advfirewall firewall add rule name="BLOCK_${ip.ip}" dir=in action=block remoteip=${ip.ip}`;
+    return `<tr>
+      <td class="td-muted">${i+1}</td>
+      <td class="td-ip">${ip.ip}</td>
+      <td class="td-num ${cls}">${r}</td>
+      <td style="color:var(--amber)">${ip.syn_rate}</td>
+      <td style="color:var(--violet)">${ip.udp_rate}</td>
+      <td style="color:var(--pink)">${ip.icmp_rate}</td>
+      <td style="color:var(--green)">${ip.http_rate}</td>
+      <td>
+        <button class="pill" onclick='copyCmd(${JSON.stringify(cmd)})' title="${cmd}">
+          🚫 Copiar bloqueio
+        </button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+/* ── active attacks list ─────────────────────────────────────────────── */
+function updateAtkList(attacks) {
+  const c = document.getElementById('atkList');
+  if (!attacks.length) {
+    c.innerHTML = `<div class="no-atk"><div class="no-atk-icon">🛡️</div>Nenhuma ameaça detectada</div>`;
+    return;
+  }
+  c.innerHTML = attacks.map(a => {
+    const ts  = new Date(a.timestamp*1000).toLocaleTimeString('pt-BR');
+    const cmd = `netsh advfirewall firewall add rule name="BLOCK_${a.src_ip}" dir=in action=block remoteip=${a.src_ip}`;
+    return `<div class="atk-item">
+      <div class="atk-hdr">
+        <span class="atk-type">${a.attack_type}</span>
+        <span class="atk-time">${ts}</span>
+      </div>
+      <div class="atk-ip">${a.src_ip}</div>
+      <div class="atk-rate">${a.rate.toFixed(0)} pps  |  limite: ${a.threshold} pps</div>
+      <div class="block-cmd" onclick='copyCmd(${JSON.stringify(cmd)})'>
+        📋 ${cmd}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+/* ── history ─────────────────────────────────────────────────────────── */
+async function loadHistory() {
+  const url = `/api/attacks?limit=30${histFilter?'&type='+histFilter:''}`;
+  try {
+    const r = await fetch(url);
+    const d = await r.json();
+    renderHistory(d);
+  } catch(e) {}
+}
+
+function renderHistory(attacks) {
+  const b = document.getElementById('histBody');
+  if (!attacks.length) {
+    b.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:18px">Sem histórico</td></tr>`;
+    return;
+  }
+  b.innerHTML = attacks.map(a => {
+    const ts  = new Date(a.timestamp*1000).toLocaleString('pt-BR');
+    const cls = a.status==='DETECTED'?'s-detected':'s-ended';
+    const lbl = a.status==='DETECTED'?'ATIVO':'ENCERRADO';
+    const sim = a.simulated ? '<span style="color:var(--muted);font-size:9px">sim</span>' : '';
+    return `<tr>
+      <td class="td-muted" style="font-size:11px">${ts}</td>
+      <td class="td-ip">${a.src_ip}</td>
+      <td class="td-type">${a.attack_type}</td>
+      <td class="td-num">${a.rate.toFixed(1)}</td>
+      <td class="td-num">${(a.peak_rate||0).toFixed(1)}</td>
+      <td><span class="s-badge ${cls}">${lbl}</span></td>
+      <td>${sim}</td>
+    </tr>`;
+  }).join('');
+}
+
+function filterH(btn, type) {
+  histFilter = type;
+  document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  loadHistory();
+}
+
+/* ── summary ─────────────────────────────────────────────────────────── */
+async function loadSummary() {
+  try {
+    const r = await fetch('/api/summary');
+    const d = await r.json();
+    document.getElementById('sTotalAtks').textContent = d.total_attacks || 0;
+  } catch(e){}
+}
+
+/* ── simulator ───────────────────────────────────────────────────────── */
+async function doSim() {
+  const body = {
+    type:      document.getElementById('simType').value,
+    src_ip:    document.getElementById('simIP').value || '10.0.0.99',
+    duration:  parseInt(document.getElementById('simDur').value)||15,
+    intensity: parseFloat(document.getElementById('simInt').value)||2.0,
+  };
+  try {
+    const r = await fetch('/api/simulate', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    showSimOk(`✓ ${body.type} iniciado por ${body.duration}s`);
+    toast('Simulação Iniciada', `${body.type} — ${body.src_ip}`, 'warn');
+  } catch(e) { toast('Erro', 'Falha ao iniciar simulação', 'crit') }
+}
+
+async function doMixed() {
+  try {
+    await fetch('/api/simulate/mixed', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({duration: parseInt(document.getElementById('simDur').value)||20}),
+    });
+    showSimOk('✓ Ataque misto iniciado (SYN + UDP + ICMP)');
+    toast('Simulação Mista', 'SYN + UDP + ICMP simultâneos', 'warn');
+  } catch(e) {}
+}
+
+function showSimOk(msg) {
+  const el = document.getElementById('simOk');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 6000);
+}
+
+/* ── utils ───────────────────────────────────────────────────────────── */
+function copyCmd(cmd) {
+  navigator.clipboard.writeText(cmd).then(() => {
+    toast('Comando copiado', 'Execute como Administrador no PowerShell', 'info');
+  });
+}
+
+function fmt(n) {
+  if (n >= 1e6) return (n/1e6).toFixed(1)+'M';
+  if (n >= 1e3) return (n/1e3).toFixed(1)+'K';
+  return n.toString();
+}
+
+function toast(title, body, type='info') {
+  const c   = document.getElementById('toasts');
+  const el  = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `<div class="t-title">${title}</div><div class="t-body">${body}</div>`;
+  c.appendChild(el);
+  setTimeout(() => {
+    el.style.cssText='opacity:0;transform:translateX(16px);transition:all .25s';
+    setTimeout(()=>el.remove(), 260);
+  }, 5000);
+}
+</script>
+</body>
+</html>
